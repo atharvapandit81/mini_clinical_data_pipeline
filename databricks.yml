@@ -1,0 +1,38 @@
+# Databricks Asset Bundle (DAB) skeleton for Databricks Free Edition / AWS deployment.
+# Deploy with: databricks bundle deploy -t dev
+bundle:
+  name: mini_clinical_data_pipeline
+
+variables:
+  catalog:
+    description: Unity Catalog target catalog
+    default: dev
+  batch_id:
+    description: Landing batch identifier
+    default: day1
+
+targets:
+  dev:
+    mode: development
+    default: true
+    variables:
+      catalog: dev
+
+resources:
+  jobs:
+    clinical_medallion_pipeline:
+      name: "mini_hart_clinical_medallion_${var.batch_id}"
+      tasks:
+        - task_key: bronze_and_silver_ingest
+          spark_python_task:
+            python_file: src/run_pipeline.py
+            parameters:
+              - "--batch"
+              - "${var.batch_id}"
+          environment_key: serverless_env
+      environments:
+        - environment_key: serverless_env
+          spec:
+            client: "1"
+            dependencies:
+              - "PyYAML==6.0.2"

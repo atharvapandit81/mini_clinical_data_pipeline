@@ -1,0 +1,30 @@
+# Raw & generated data (use scripts/download_data.sh to reproduce locally)
+data/raw/
+data/landing/
+data/delta/
+data/warehouse/
+*.zip
+
+# Python / PySpark / Testing
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+derby.log
+metastore_db/
+spark-warehouse/
+
+# Environment & secrets
+.env
+.env.*
+*.pem
+*.key
+
+# IDE / OS
+.DS_Store
+.vscode/
+.idea/
+.databricks/

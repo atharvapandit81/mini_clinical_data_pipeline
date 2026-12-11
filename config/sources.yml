@@ -1,0 +1,38 @@
+# Metadata-driven source registry.
+# Adding a new hospital feed = adding an entry here, zero new Silver/Gold code.
+sources:
+  - source_id: hospital_a_csv_patients
+    entity: patients
+    adapter: csv
+    path_pattern: "data/landing/{batch}/csv/patients.csv"
+    primary_key: patient_id
+    watermark_col: updated_at
+    lookback_minutes: 10
+    enabled: true
+
+  - source_id: hospital_a_csv_observations
+    entity: observations
+    adapter: csv
+    path_pattern: "data/landing/{batch}/csv/observations.csv"
+    primary_key: observation_id
+    watermark_col: event_ts
+    lookback_minutes: 10
+    enabled: true
+
+  - source_id: hospital_b_fhir_patients
+    entity: patients
+    adapter: fhir_bundle
+    path_pattern: "data/landing/{batch}/fhir/*.json"
+    primary_key: patient_id
+    watermark_col: updated_at
+    lookback_minutes: 10
+    enabled: true
+
+  - source_id: hospital_b_fhir_observations
+    entity: observations
+    adapter: fhir_bundle
+    path_pattern: "data/landing/{batch}/fhir/*.json"
+    primary_key: observation_id
+    watermark_col: event_ts
+    lookback_minutes: 10
+    enabled: true
