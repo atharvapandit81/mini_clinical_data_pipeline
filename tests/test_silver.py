@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 import pytest
-from pyspark.testing import assertDataFrameEqual
+from pyspark.testing.utils import assertDataFrameEqual
 
 from src.config import CANONICAL_OBSERVATION_BRONZE_SCHEMA, CANONICAL_PATIENT_BRONZE_SCHEMA
 from src.silver_transform import transform_observations_to_silver, transform_patients_to_silver

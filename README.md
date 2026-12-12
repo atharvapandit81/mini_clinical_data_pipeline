@@ -21,7 +21,7 @@ flowchart LR
     end
 
     subgraph Adapters["Thin Format Adapters (Bronze)"]
-        A1["csv_adapter.py\n(allowlist + _rescued_data)"]
+        A1["csv_adapter.py\n(1 generic read_csv_canonical:\ncolumn_map + NULL fill + _rescued_data)"]
         A2["fhir_adapter.py\n(explode_outer + flatten)"]
     end
 
@@ -48,7 +48,7 @@ flowchart LR
 ### How One Run Executes (`python -m src.run_pipeline --batch day2`)
 1. **Load source config (`config/sources.yml`):** Reads every enabled hospital feed (`source_id`, `entity`, `adapter`, `primary_key`, `watermark_col`, `lookback_minutes`). Adding a new hospital feed = **1 YAML entry**, zero new Silver/Gold code.
 2. **Select the thin Bronze adapter:**
-   - **`csv` (`src/adapters/csv_adapter.py`):** Reads all columns as strings (so leading-zero ZIP codes like `01013` are never corrupted), checks against explicit allowlists in `src/config.py`, and bundles any unexpected columns (e.g., `patient_ssn_notes`) into a JSON column called **`_rescued_data`**.
+   - **`csv` (`src/adapters/csv_adapter.py`):** **One single generic function (`read_csv_canonical`)** driven entirely by `config/sources.yml` (`column_map`, `known_source_cols`, `value_maps`, `timestamp_formats`). It reads all columns as strings (so leading-zero ZIP codes like `01013` are never corrupted), fills any missing optional canonical columns with typed `NULL`s, and bundles unexpected extra columns (e.g., `patient_ssn_notes`) into **`_rescued_data`** JSON.
    - **`fhir_bundle` (`src/adapters/fhir_adapter.py`):** Reads nested multi-line FHIR R4 JSON Bundles, flattens `Bundle.entry[].resource` via **`explode_outer`**, extracts `SSN` using higher-order array `filter(...)`, strips `urn:uuid:` / `Patient/` reference prefixes, and normalizes gender codes (`male` → `M`, `female` → `F`).
 3. **Apply lookback overlap filter:** Queries `control/ingestion_watermarks` and pulls records where `watermark_col >= last_watermark - 10 minutes` (or `IS NULL`), ensuring late-arriving or uncommitted EHR rows are never silently skipped.
 4. **Append to Bronze Delta:** Writes canonicalized raw rows to `data/delta/bronze/{patients|observations}`.
@@ -94,7 +94,32 @@ Generated from official **MITRE Synthea™** downloads (`scripts/download_data.s
 
 ---
 
-## 4. Key Engineering Decisions & Trade-Offs
+## 4. Design Evolution: Why We Refactored the CSV Adapter
+
+### Initial Approach (v0 — Hardcoded Per-Entity Readers)
+Our first version had **two separate CSV functions**—`read_csv_patients()` and `read_csv_observations()`—with Synthea’s exact source column names hardcoded inside Python (`"Id"`, `"BIRTHDATE"`, `"SSN"`, `"PATIENT"`, `"VALUE"`).
+
+### The Problem We Caught
+That worked for Synthea, **but it broke our core platform promise of "add 1 YAML entry, zero new Python."** If Hospital C arrived tomorrow sending `PAT_MRN`, `DOB`, `SEX` (`1`/`2`), no `DEATHDATE`, and 3 extra vendor columns, we would have had to write a brand-new Python reader function and touch multiple files just to onboard one hospital.
+
+### The Refactored Approach (v1 — Single Generic `read_csv_canonical()`)
+We replaced both hardcoded functions with **one config-driven `read_csv_canonical()` function**:
+- **`column_map` in YAML** maps any hospital's column names onto our canonical Bronze schema.
+- **Missing optional columns** (like `deathdate` or `ssn`) safely resolve to typed **`NULL`s** instead of crashing.
+- **Expected-but-ignored columns** (`known_source_cols`) are excluded cleanly without triggering false schema-drift alerts, while **truly unexpected extra columns** are automatically captured into **`_rescued_data`** JSON.
+- **Simple declarative transforms** (`value_maps` like `{"1": "M", "2": "F"}` and `timestamp_formats` like `"MM/dd/yyyy HH:mm:ss"`) live in YAML too.
+
+Verified in [`tests/test_adapters.py`](tests/test_adapters.py) by onboarding a synthetic **Hospital C** with renamed columns, missing `deathdate`/`ssn`, numeric gender codes, custom timestamp format, and extra drift columns—with **zero Python changes**.
+
+### Honest Real-World Limit (When YAML Alone Isn't Enough)
+Config-driven mapping cleanly solves **~85–90%** of new CSV feeds, *except*:
+1. **No usable primary key at all** (cannot `MERGE` safely without either a composite key rule or quarantining the feed at onboarding).
+2. **Unit / semantic standardization** (e.g., `lbs` vs. `kg`, `°F` vs. `°C`, custom clinical code mappings).
+3. **Exotic structural quirks** (multi-row records or nested HL7/XML inside a CSV cell) — handled via small optional per-source plugin hooks instead of polluting the core engine.
+
+---
+
+## 5. Key Engineering Decisions & Trade-Offs
 
 | Decision | Why Instead of the Naive Alternative |
 | :--- | :--- |
@@ -107,19 +132,19 @@ Generated from official **MITRE Synthea™** downloads (`scripts/download_data.s
 
 ---
 
-## 5. Repository Structure
+## 6. Repository Structure
 
 ```text
 mini_clinical_data_pipeline/
-├── config/sources.yml              # Metadata-driven source registry (CSV + FHIR R4)
+├── config/sources.yml              # Metadata-driven source registry (column_map, value_maps, CSV + FHIR)
 ├── scripts/
 │   ├── download_data.sh            # Downloads official Synthea CSV + FHIR R4 zips
 │   └── prepare_batches.py          # Creates Day 1 baseline + chaos-injected Day 2 delta
 ├── src/
-│   ├── config.py                   # Explicit StructType schemas, allowlists, salt loader
+│   ├── config.py                   # Canonical Bronze schemas (CANONICAL_ENTITY_SCHEMAS) & salt loader
 │   ├── spark_session.py            # Delta Lake + AQE + UTC SparkSession factory
 │   ├── adapters/
-│   │   ├── csv_adapter.py          # Flat CSV reader + _rescued_data drift capture
+│   │   ├── csv_adapter.py          # Single generic read_csv_canonical() + _rescued_data drift capture
 │   │   └── fhir_adapter.py         # FHIR R4 Bundle explode_outer flattener
 │   ├── bronze_ingest.py            # Metadata runner + lookback watermark control table
 │   ├── silver_transform.py         # Shared dedup, quarantine, HIPAA HMAC, Safe Harbor, MERGE
@@ -127,7 +152,7 @@ mini_clinical_data_pipeline/
 │   └── run_pipeline.py             # End-to-end CLI entrypoint (--batch day1|day2)
 ├── tests/
 │   ├── conftest.py                 # Session-scoped local SparkSession (shuffle.partitions=2)
-│   ├── test_adapters.py            # CSV schema-drift rescue + FHIR Bundle flattening tests
+│   ├── test_adapters.py            # Hospital A + Hospital C generic CSV + FHIR Bundle tests
 │   ├── test_silver.py              # @parametrize (csv/fhir_r4), dedup, Safe Harbor, HMAC tests
 │   └── test_watermark.py           # monkeypatch fault-injection checkpoint safety test
 ├── sql/unity_catalog_masking.sql   # Unity Catalog dynamic column mask + row filter SQL
@@ -137,7 +162,7 @@ mini_clinical_data_pipeline/
 
 ---
 
-## 6. Quickstart (Local)
+## 7. Quickstart (Local)
 
 ```bash
 # 1. Create virtualenv & install dependencies (requires Java 11 or 17)

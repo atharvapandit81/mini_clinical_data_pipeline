@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
@@ -13,7 +13,7 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import LongType, StringType, StructField, StructType, TimestampType
 
-from src.adapters.csv_adapter import read_csv_observations, read_csv_patients
+from src.adapters.csv_adapter import read_csv_canonical
 from src.adapters.fhir_adapter import read_fhir_observations, read_fhir_patients
 from src.config import DELTA_DIR, PROJECT_ROOT
 
@@ -26,11 +26,9 @@ WATERMARK_SCHEMA = StructType([
     StructField("updated_at", TimestampType(), False),
 ])
 
-ADAPTER_REGISTRY: dict[tuple[str, str], Callable] = {
-    ("csv", "patients"): read_csv_patients,
-    ("csv", "observations"): read_csv_observations,
-    ("fhir_bundle", "patients"): read_fhir_patients,
-    ("fhir_bundle", "observations"): read_fhir_observations,
+FHIR_ADAPTER_REGISTRY: dict[str, Callable] = {
+    "patients": read_fhir_patients,
+    "observations": read_fhir_observations,
 }
 
 
@@ -44,6 +42,10 @@ class SourceConfig:
     watermark_col: str
     lookback_minutes: int
     enabled: bool = True
+    column_map: dict[str, str] = field(default_factory=dict)
+    known_source_cols: list[str] = field(default_factory=list)
+    value_maps: dict[str, dict[str, str]] = field(default_factory=dict)
+    timestamp_formats: dict[str, str] = field(default_factory=dict)
 
 
 def load_source_configs(config_path: Path | None = None) -> list[SourceConfig]:
@@ -106,6 +108,25 @@ def filter_with_lookback(
     return df.filter(F.col(watermark_col).isNull() | (F.col(watermark_col) >= F.lit(cutoff)))
 
 
+def read_source_via_adapter(spark: SparkSession, src: SourceConfig, input_path: str, batch_id: str) -> DataFrame:
+    if src.adapter == "csv":
+        return read_csv_canonical(
+            spark=spark,
+            path=input_path,
+            entity=src.entity,
+            source_id=src.source_id,
+            batch_id=batch_id,
+            column_map=src.column_map,
+            known_source_cols=src.known_source_cols,
+            value_maps=src.value_maps,
+            timestamp_formats=src.timestamp_formats,
+        )
+    if src.adapter == "fhir_bundle":
+        adapter_fn = FHIR_ADAPTER_REGISTRY[src.entity]
+        return adapter_fn(spark, input_path, source_id=src.source_id, batch_id=batch_id)
+    raise ValueError(f"Unsupported adapter: {src.adapter}")
+
+
 def ingest_source_to_bronze(
     spark: SparkSession,
     src: SourceConfig,
@@ -113,9 +134,8 @@ def ingest_source_to_bronze(
     delta_root: Path = DELTA_DIR,
 ) -> tuple[DataFrame, datetime | None]:
     """Read one source via its thin adapter, apply lookback filter, and append to Bronze Delta."""
-    adapter_fn = ADAPTER_REGISTRY[(src.adapter, src.entity)]
     input_path = str(PROJECT_ROOT / src.path_pattern.format(batch=batch_id))
-    df = adapter_fn(spark, input_path, source_id=src.source_id, batch_id=batch_id)
+    df = read_source_via_adapter(spark, src, input_path, batch_id)
 
     watermark_path = str(delta_root / "control" / "ingestion_watermarks")
     last_wm = get_watermark(spark, watermark_path, src.source_id)
