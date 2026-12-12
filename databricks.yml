@@ -1,5 +1,5 @@
-# Databricks Asset Bundle (DAB) skeleton for Databricks Free Edition / AWS deployment.
-# Deploy with: databricks bundle deploy -t dev
+# Databricks Asset Bundle (DAB) config aligned with Git promotion flow:
+#   feature/* -> dev -> stage -> main (prod)
 bundle:
   name: mini_clinical_data_pipeline
 
@@ -18,10 +18,20 @@ targets:
     variables:
       catalog: dev
 
+  stage:
+    mode: production
+    variables:
+      catalog: stage
+
+  prod:
+    mode: production
+    variables:
+      catalog: prod
+
 resources:
   jobs:
     clinical_medallion_pipeline:
-      name: "mini_hart_clinical_medallion_${var.batch_id}"
+      name: "mini_hart_clinical_medallion_${var.catalog}_${var.batch_id}"
       tasks:
         - task_key: bronze_and_silver_ingest
           spark_python_task:
