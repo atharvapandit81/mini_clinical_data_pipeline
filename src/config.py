@@ -1,4 +1,4 @@
-"""Central configuration, explicit schemas, and column allowlists."""
+"""Central configuration, canonical Bronze schemas, and HMAC salt loader."""
 
 from __future__ import annotations
 
@@ -12,50 +12,6 @@ RAW_CSV_DIR = DATA_DIR / "raw" / "csv"
 RAW_FHIR_DIR = DATA_DIR / "raw" / "fhir"
 LANDING_DIR = DATA_DIR / "landing"
 DELTA_DIR = DATA_DIR / "delta"
-
-# Explicit allowlists protect Silver/Gold from blind schema evolution (HIPAA guard).
-PATIENT_ALLOWED_COLS = {
-    "Id", "BIRTHDATE", "DEATHDATE", "SSN", "DRIVERS", "PASSPORT",
-    "PREFIX", "FIRST", "LAST", "SUFFIX", "MAIDEN", "MARITAL",
-    "RACE", "ETHNICITY", "GENDER", "BIRTHPLACE", "ADDRESS",
-    "CITY", "STATE", "COUNTY", "ZIP", "LAT", "LON",
-    "HEALTHCARE_EXPENSES", "HEALTHCARE_COVERAGE", "updated_at",
-}
-
-OBSERVATION_ALLOWED_COLS = {
-    "DATE", "PATIENT", "ENCOUNTER", "CODE", "DESCRIPTION",
-    "VALUE", "UNITS", "TYPE", "observation_id",
-}
-
-# Explicit Bronze schemas (zero inferSchema double-scans).
-RAW_PATIENTS_CSV_SCHEMA = StructType([
-    StructField("Id", StringType(), True),
-    StructField("BIRTHDATE", StringType(), True),
-    StructField("DEATHDATE", StringType(), True),
-    StructField("SSN", StringType(), True),
-    StructField("DRIVERS", StringType(), True),
-    StructField("PASSPORT", StringType(), True),
-    StructField("PREFIX", StringType(), True),
-    StructField("FIRST", StringType(), True),
-    StructField("LAST", StringType(), True),
-    StructField("SUFFIX", StringType(), True),
-    StructField("MAIDEN", StringType(), True),
-    StructField("MARITAL", StringType(), True),
-    StructField("RACE", StringType(), True),
-    StructField("ETHNICITY", StringType(), True),
-    StructField("GENDER", StringType(), True),
-    StructField("BIRTHPLACE", StringType(), True),
-    StructField("ADDRESS", StringType(), True),
-    StructField("CITY", StringType(), True),
-    StructField("STATE", StringType(), True),
-    StructField("COUNTY", StringType(), True),
-    StructField("ZIP", StringType(), True),
-    StructField("LAT", StringType(), True),
-    StructField("LON", StringType(), True),
-    StructField("HEALTHCARE_EXPENSES", StringType(), True),
-    StructField("HEALTHCARE_COVERAGE", StringType(), True),
-    StructField("updated_at", StringType(), True),
-])
 
 CANONICAL_PATIENT_BRONZE_SCHEMA = StructType([
     StructField("source_id", StringType(), False),
@@ -89,6 +45,12 @@ CANONICAL_OBSERVATION_BRONZE_SCHEMA = StructType([
     StructField("_rescued_data", StringType(), True),
     StructField("batch_id", StringType(), False),
 ])
+
+# Registry consumed by the single generic CSV adapter.
+CANONICAL_ENTITY_SCHEMAS: dict[str, StructType] = {
+    "patients": CANONICAL_PATIENT_BRONZE_SCHEMA,
+    "observations": CANONICAL_OBSERVATION_BRONZE_SCHEMA,
+}
 
 
 def get_phi_hash_salt() -> str:

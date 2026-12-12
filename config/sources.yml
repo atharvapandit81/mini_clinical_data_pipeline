@@ -1,5 +1,6 @@
 # Metadata-driven source registry.
-# Adding a new hospital feed = adding an entry here, zero new Silver/Gold code.
+# Adding a new hospital CSV feed with renamed, missing, or extra columns = adding 1 YAML entry.
+# Zero new Python code required in csv_adapter.py or Silver/Gold!
 sources:
   - source_id: hospital_a_csv_patients
     entity: patients
@@ -8,6 +9,39 @@ sources:
     primary_key: patient_id
     watermark_col: updated_at
     lookback_minutes: 10
+    column_map:
+      patient_id: Id
+      birthdate: BIRTHDATE
+      deathdate: DEATHDATE
+      ssn: SSN
+      gender: GENDER
+      race: RACE
+      ethnicity: ETHNICITY
+      state: STATE
+      zip_code: ZIP
+      updated_at: updated_at
+    # Expected raw columns intentionally excluded from Bronze (NOT treated as schema drift)
+    known_source_cols:
+      - DRIVERS
+      - PASSPORT
+      - PREFIX
+      - FIRST
+      - LAST
+      - SUFFIX
+      - MAIDEN
+      - MARITAL
+      - BIRTHPLACE
+      - ADDRESS
+      - CITY
+      - COUNTY
+      - LAT
+      - LON
+      - HEALTHCARE_EXPENSES
+      - HEALTHCARE_COVERAGE
+    value_maps:
+      gender:
+        MALE: M
+        FEMALE: F
     enabled: true
 
   - source_id: hospital_a_csv_observations
@@ -17,6 +51,18 @@ sources:
     primary_key: observation_id
     watermark_col: event_ts
     lookback_minutes: 10
+    column_map:
+      observation_id: observation_id
+      patient_id: PATIENT
+      encounter_id: ENCOUNTER
+      code: CODE
+      description: DESCRIPTION
+      value_raw: VALUE
+      value_numeric: VALUE
+      units: UNITS
+      event_ts: DATE
+    known_source_cols:
+      - TYPE
     enabled: true
 
   - source_id: hospital_b_fhir_patients
