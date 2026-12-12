@@ -36,4 +36,5 @@ jobs:
       - name: Run pytest suite
         env:
           PHI_HASH_SALT: "ci-unit-test-salt"
+          PYARROW_IGNORE_TIMEZONE: "1"
         run: pytest -v
