@@ -1,43 +1,143 @@
-# Mini Clinical Data Platform (Medallion Lakehouse + `pytest` CI + HIPAA De-Identification)
+# Mini Clinical Data Platform (`PySpark` + `Delta Lake` + `HIPAA` + `pytest` CI)
 
-A metadata-driven **PySpark + Delta Lake** clinical data platform built on official **MITRE Synthea** datasets (`CSV` relational exports + `HL7 FHIR R4` JSON Bundles), designed around real-world healthcare platform engineering patterns: **repeatable multi-source adapters, idempotent Delta `MERGE INTO`, lookback watermarks, HIPAA Safe Harbor + salted `HMAC-SHA256` tokenization, automated `pytest` CI (including fault injection), and Databricks Asset Bundles (`DABs`).**
+A metadata-driven **clinical data lakehouse** built on official **MITRE Synthea™** synthetic healthcare datasets—combining **flat relational EHR CSV exports** and **nested HL7 FHIR R4 JSON Bundles** into one unified Bronze → Silver → Gold Delta Lake pipeline.
+
+> **Why this repo exists:** Most healthcare portfolios clean one static CSV. This project mirrors production **platform engineering** patterns: repeatable multi-source adapters, schema-drift quarantine, lookback watermark recovery, HIPAA Safe Harbor + salted `HMAC-SHA256` de-identification, automated `pytest` CI (including fault injection), and Databricks Asset Bundles (`DABs`).
 
 ---
 
-## Architecture
+## 1. End-to-End Pipeline Flow
 
-```text
-  [Synthea CSV Drop]        ──► src/adapters/csv_adapter.py  (allowlist + _rescued_data) ──┐
-                                                                                            ├──► Bronze Delta
-  [Synthea FHIR R4 Bundles] ──► src/adapters/fhir_adapter.py (explode_outer + flatten)   ──┘          │
-                                                                                                      ▼
-                                                                      ONE Shared Silver / Gold Engine
-                                                                      • Dedup (ROW_NUMBER latest)
-                                                                      • Quarantine NULL IDs & bad vitals
-                                                                      • Salted HMAC-SHA256 + Safe Harbor
-                                                                      • Idempotent Delta MERGE INTO
-                                                                      • Atomic Watermark Checkpoint
-                                                                      • Gold Rollup + DQ Audit + OPTIMIZE
+```mermaid
+flowchart LR
+    subgraph Sources["Landing Batches (data/landing/{day1,day2})"]
+        CSV["Synthea CSV Drop\n(patients.csv, observations.csv)"]
+        FHIR["HL7 FHIR R4 Bundles\n(*.json)"]
+    end
+
+    subgraph Control["Metadata & Control"]
+        YAML["config/sources.yml\n(source registry)"]
+        WM["control.ingestion_watermarks\n(lookback + atomic commit)"]
+    end
+
+    subgraph Adapters["Thin Format Adapters (Bronze)"]
+        A1["csv_adapter.py\n(allowlist + _rescued_data)"]
+        A2["fhir_adapter.py\n(explode_outer + flatten)"]
+    end
+
+    subgraph Lakehouse["Delta Lake Medallion Tables (data/delta/)"]
+        B["Bronze Delta\n(raw canonical append)"]
+        S["Silver Delta\n(dedup, HIPAA HMAC, Safe Harbor,\nidempotent MERGE INTO)"]
+        Q["Quarantine Delta\n(NULL IDs, bad HR=999)"]
+        G["Gold Delta\n(clinical_vital_summary +\ndq_audit_metrics + OPTIMIZE)"]
+    end
+
+    YAML --> A1
+    YAML --> A2
+    CSV --> A1
+    FHIR --> A2
+    A1 --> B
+    A2 --> B
+    WM -. "read cutoff (last_wm - 10 min)" .-> B
+    B --> S
+    B --> Q
+    S -. "commit ONLY after MERGE succeeds" .-> WM
+    S --> G
 ```
 
-Adding a new hospital source means adding **1 entry** to [`config/sources.yml`](config/sources.yml)—zero duplicated Silver/Gold code.
+### How One Run Executes (`python -m src.run_pipeline --batch day2`)
+1. **Load source config (`config/sources.yml`):** Reads every enabled hospital feed (`source_id`, `entity`, `adapter`, `primary_key`, `watermark_col`, `lookback_minutes`). Adding a new hospital feed = **1 YAML entry**, zero new Silver/Gold code.
+2. **Select the thin Bronze adapter:**
+   - **`csv` (`src/adapters/csv_adapter.py`):** Reads all columns as strings (so leading-zero ZIP codes like `01013` are never corrupted), checks against explicit allowlists in `src/config.py`, and bundles any unexpected columns (e.g., `patient_ssn_notes`) into a JSON column called **`_rescued_data`**.
+   - **`fhir_bundle` (`src/adapters/fhir_adapter.py`):** Reads nested multi-line FHIR R4 JSON Bundles, flattens `Bundle.entry[].resource` via **`explode_outer`**, extracts `SSN` using higher-order array `filter(...)`, strips `urn:uuid:` / `Patient/` reference prefixes, and normalizes gender codes (`male` → `M`, `female` → `F`).
+3. **Apply lookback overlap filter:** Queries `control/ingestion_watermarks` and pulls records where `watermark_col >= last_watermark - 10 minutes` (or `IS NULL`), ensuring late-arriving or uncommitted EHR rows are never silently skipped.
+4. **Append to Bronze Delta:** Writes canonicalized raw rows to `data/delta/bronze/{patients|observations}`.
+5. **Run the ONE shared Silver engine (`src/silver_transform.py`):**
+   - **Quarantine bad rows:** Routes `NULL` `patient_id` / `observation_id` and out-of-range Heart Rates (`LOINC 8867-4` outside `25–240 bpm`) into `data/delta/quarantine/{entity}` with a `quarantine_reason`.
+   - **Deduplicate:** Uses `ROW_NUMBER() OVER (PARTITION BY source_id, pk ORDER BY watermark DESC, batch_id DESC)` to keep only the latest valid record.
+   - **HIPAA De-Identification:** Drops raw `ssn`, `birthdate`, `deathdate`, and `zip_code` from Silver; replaces `ssn` with deterministic **salted `HMAC-SHA256`** (`tok_<24 hex chars>`), generalizes `birthdate` → `birth_year` and ages `> 89` → **`90+`**, and truncates `zip_code` → **`zip3`** (`01013` → `010`).
+   - **Idempotent Delta `MERGE INTO`:** Upserts on `(source_id, patient_id)` or `(source_id, observation_id)` so overlapping lookback rows and accidental batch replays never create duplicates.
+6. **Commit watermark atomically:** Updates `control/ingestion_watermarks` **only after** the Silver `MERGE INTO` completes without error.
+7. **Build Gold & DQ Audit (`src/gold_analytics.py`):** Computes `gold/clinical_vital_summary`, appends pass/fail metrics to `gold/dq_audit_metrics`, and runs Delta **`OPTIMIZE`** compaction on Silver & Gold tables.
 
 ---
 
-## Key Engineering Decisions & Trade-Offs
+## 2. Lakehouse Database Schema (What Lives in Every Table)
+
+All Delta tables are stored under `data/delta/` locally (and map 1-to-1 to `dev.bronze.*`, `dev.silver.*`, `dev.gold.*` in Databricks Unity Catalog).
+
+| Layer | Table Path | Grain / Primary Key | Key Columns & Purpose |
+| :--- | :--- | :--- | :--- |
+| **Control** | `control/ingestion_watermarks` | `source_id` | `entity`, `last_watermark`, `last_batch_id`, `rows_committed`, `updated_at` — tracks incremental bookmark per source feed. |
+| **Bronze** | `bronze/patients` | Append log | `source_id`, `source_format` (`csv` / `fhir_r4`), `patient_id`, raw `birthdate`, `deathdate`, `ssn`, `gender`, `race`, `ethnicity`, `state`, `zip_code`, `updated_at`, `_rescued_data`, `batch_id`. |
+| **Bronze** | `bronze/observations` | Append log | `source_id`, `source_format`, `observation_id`, `patient_id`, `encounter_id`, `code` (LOINC), `description`, `value_raw`, `value_numeric`, `units`, `event_ts`, `_rescued_data`, `batch_id`. |
+| **Silver** | `silver/patients` | `(source_id, patient_id)` | **De-identified!** `ssn_token` (`tok_...`), `birth_year`, `age_band` (`90+` top-coded), `is_deceased`, `gender`, `race`, `ethnicity`, `state`, `zip3`, `has_schema_drift`, `updated_at`, `batch_id`. Raw `ssn`/`birthdate`/`zip_code` removed. |
+| **Silver** | `silver/observations` | `(source_id, observation_id)` | Cleaned, deduplicated clinical measurements linked by `(source_id, patient_id)` and `encounter_id`. |
+| **Quarantine** | `quarantine/{patients,observations}` | Append log | Rejected records + `quarantine_reason` (`NULL_PATIENT_ID`, `NULL_OBSERVATION_ID`, `OUT_OF_RANGE_HEART_RATE`). |
+| **Gold** | `gold/clinical_vital_summary` | `(source_format, state, age_band, code)` | Analytics rollup: `distinct_patients`, `total_observations`, `mean_patient_avg` across both CSV and FHIR sources. |
+| **Gold** | `gold/dq_audit_metrics` | `(batch_id, table_name, check_name)` | Batch health log: `passed`, `metric_value`, `checked_at` (Great Expectations-style checks). |
+
+---
+
+## 3. Source Data & Chaos-Injected Batches
+
+Generated from official **MITRE Synthea™** downloads (`scripts/download_data.sh`), then split by `scripts/prepare_batches.py` into two realistic landing drops:
+
+- **`day1` (Historical Baseline):**
+  - `patients.csv`: **936** rows
+  - `observations.csv`: **20,000** rows
+  - `fhir/*.json`: **25** FHIR R4 Bundles
+- **`day2` (Chaos-Injected Delta):**
+  - `patients.csv`: **239** rows — includes updated existing patient (`ZIP 77002`, `Texas`), stale duplicate with older timestamp, **late-arriving row inside the 10-min lookback window**, **`NULL` patient ID**, and an **unexpected schema-drift column (`patient_ssn_notes`)**
+  - `observations.csv`: **5,003** rows — includes duplicate row, `NULL` patient ID, and out-of-range Heart Rate (`LOINC 8867-4 = 999 /min`)
+  - `fhir/*.json`: **16** FHIR R4 Bundles — includes **1 overlapping bundle from `day1`** to prove idempotent FHIR `MERGE`
+
+---
+
+## 4. Key Engineering Decisions & Trade-Offs
 
 | Decision | Why Instead of the Naive Alternative |
 | :--- | :--- |
-| **2 thin Bronze adapters + 1 shared Silver engine** | Avoids copy-pasting HIPAA/dedup/MERGE logic across formats while keeping CSV and nested FHIR parsing cleanly isolated. |
-| **Allowlist + `_rescued_data` JSON** | Blind `mergeSchema=true` into Gold can accidentally leak unmasked PHI if an upstream EHR adds a sensitive column overnight (e.g., `patient_ssn_notes` in Day 2). |
-| **Lookback overlap window (`10 min`) + atomic watermark** | Pure `updated_at > last_watermark` silently skips uncommitted/late-arriving rows. Watermarks advance *only* after Silver `MERGE INTO` commits. |
-| **Salted `HMAC-SHA256` instead of plain `SHA-256`** | SSNs have only $10^9$ possible values, so unsalted hashes are crackable in seconds with lookup tables. `HMAC` binds deterministic join tokens to a secret salt (`PHI_HASH_SALT`). |
-| **Safe Harbor generalization (`birth_year`, `90+`, `ZIP3`)** | Drops raw `ssn`, `birthdate`, `deathdate`, and `zip_code` from Silver and top-codes ages `> 89` as `90+`. |
-| **No `.withColumn()` loops** | Uses single `.select()` projections to keep Catalyst logical plans shallow and fast. |
+| **2 thin adapters + 1 shared Silver engine** | Isolates CSV vs. nested FHIR parsing without duplicating HIPAA, dedup, quarantine, or `MERGE` logic across formats. |
+| **Allowlist + `_rescued_data` JSON** | Blind `mergeSchema=true` into Gold can silently leak unmasked PHI if an upstream EHR adds a sensitive column overnight. |
+| **10-min lookback window + atomic watermark** | Pure `updated_at > last_watermark` loses uncommitted/late-arriving rows. Watermarks move *only* after Silver `MERGE INTO` commits. |
+| **Salted `HMAC-SHA256` vs. plain `SHA-256`** | SSNs have only $10^9$ combinations—unsalted hashes fall to lookup tables in seconds. `HMAC` binds join tokens to a secret salt (`PHI_HASH_SALT`). |
+| **Safe Harbor (`birth_year`, `90+`, `ZIP3`)** | Removes direct identifiers from Silver while preserving analytics utility and cross-table joinability. |
+| **Single `.select()` projections** | Avoids chained `.withColumn()` loops that bloat Catalyst logical plans. |
 
 ---
 
-## Quickstart (Local)
+## 5. Repository Structure
+
+```text
+mini_clinical_data_pipeline/
+├── config/sources.yml              # Metadata-driven source registry (CSV + FHIR R4)
+├── scripts/
+│   ├── download_data.sh            # Downloads official Synthea CSV + FHIR R4 zips
+│   └── prepare_batches.py          # Creates Day 1 baseline + chaos-injected Day 2 delta
+├── src/
+│   ├── config.py                   # Explicit StructType schemas, allowlists, salt loader
+│   ├── spark_session.py            # Delta Lake + AQE + UTC SparkSession factory
+│   ├── adapters/
+│   │   ├── csv_adapter.py          # Flat CSV reader + _rescued_data drift capture
+│   │   └── fhir_adapter.py         # FHIR R4 Bundle explode_outer flattener
+│   ├── bronze_ingest.py            # Metadata runner + lookback watermark control table
+│   ├── silver_transform.py         # Shared dedup, quarantine, HIPAA HMAC, Safe Harbor, MERGE
+│   ├── gold_analytics.py           # Gold rollup, DQ audit metrics, Delta OPTIMIZE
+│   └── run_pipeline.py             # End-to-end CLI entrypoint (--batch day1|day2)
+├── tests/
+│   ├── conftest.py                 # Session-scoped local SparkSession (shuffle.partitions=2)
+│   ├── test_adapters.py            # CSV schema-drift rescue + FHIR Bundle flattening tests
+│   ├── test_silver.py              # @parametrize (csv/fhir_r4), dedup, Safe Harbor, HMAC tests
+│   └── test_watermark.py           # monkeypatch fault-injection checkpoint safety test
+├── sql/unity_catalog_masking.sql   # Unity Catalog dynamic column mask + row filter SQL
+├── databricks.yml                  # Databricks Asset Bundle (DAB) config
+└── requirements.txt                # Pinned Python dependencies
+```
+
+---
+
+## 6. Quickstart (Local)
 
 ```bash
 # 1. Create virtualenv & install dependencies (requires Java 11 or 17)
@@ -51,21 +151,19 @@ pip install -r requirements.txt
 # 3. Generate Day 1 baseline + chaos-injected Day 2 delta
 python scripts/prepare_batches.py
 
-# 4. Run automated pytest suite (unit + parametrize + fault-injection)
+# 4. Run automated pytest suite (unit + parametrize + fault injection)
 pytest -v
 
 # 5. Run Day 1, Day 2, and verify idempotency by re-running Day 2
-export PHI_HASH_SALT="your-secret-salt"
+export PHI_HASH_SALT="replace-with-local-secret"
 python -m src.run_pipeline --batch day1
 python -m src.run_pipeline --batch day2
 python -m src.run_pipeline --batch day2
 ```
 
----
-
-## Databricks Free Edition Deployment
-- Bundle config: [`databricks.yml`](databricks.yml)
-- Unity Catalog Dynamic Column Masking & Row Filter SQL: [`sql/unity_catalog_masking.sql`](sql/unity_catalog_masking.sql)
+### Databricks Free Edition Deployment
+- **Asset Bundle:** [`databricks.yml`](databricks.yml) (`databricks bundle deploy -t dev`)
+- **Unity Catalog Governance:** [`sql/unity_catalog_masking.sql`](sql/unity_catalog_masking.sql) (dynamic column masking on `ssn_token` + state row filter)
 
 ---
 
