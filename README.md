@@ -1,5 +1,7 @@
 # Mini Clinical Data Platform (`PySpark` + `Delta Lake` + `HIPAA` + `pytest` CI)
 
+[![CI Pipeline](https://github.com/atharvapandit81/mini_clinical_data_pipeline/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/atharvapandit81/mini_clinical_data_pipeline/actions/workflows/ci.yml)
+
 A metadata-driven **clinical data lakehouse** built on official **MITRE Synthea™** synthetic healthcare datasets—combining **flat relational EHR CSV exports** and **nested HL7 FHIR R4 JSON Bundles** into one unified Bronze → Silver → Gold Delta Lake pipeline.
 
 > **Why this repo exists:** Most healthcare portfolios clean one static CSV. This project mirrors production **platform engineering** patterns: repeatable multi-source adapters, schema-drift quarantine, lookback watermark recovery, HIPAA Safe Harbor + salted `HMAC-SHA256` de-identification, automated `pytest` CI (including fault injection), and Databricks Asset Bundles (`DABs`).
@@ -136,6 +138,7 @@ Config-driven mapping cleanly solves **~85–90%** of new CSV feeds, *except*:
 
 ```text
 mini_clinical_data_pipeline/
+├── .github/workflows/ci.yml        # GitHub Actions CI (Java 17 + Python 3.11 + py_compile + pytest)
 ├── config/sources.yml              # Metadata-driven source registry (column_map, value_maps, CSV + FHIR)
 ├── scripts/
 │   ├── download_data.sh            # Downloads official Synthea CSV + FHIR R4 zips
@@ -145,7 +148,7 @@ mini_clinical_data_pipeline/
 │   ├── spark_session.py            # Delta Lake + AQE + UTC SparkSession factory
 │   ├── adapters/
 │   │   ├── csv_adapter.py          # Single generic read_csv_canonical() + _rescued_data drift capture
-│   │   └── fhir_adapter.py         # FHIR R4 Bundle explode_outer flattener
+│   │   └── fhir_adapter.py         # FHIR R4 Bundle explode_outer flattener (defensive field lookup)
 │   ├── bronze_ingest.py            # Metadata runner + lookback watermark control table
 │   ├── silver_transform.py         # Shared dedup, quarantine, HIPAA HMAC, Safe Harbor, MERGE
 │   ├── gold_analytics.py           # Gold rollup, DQ audit metrics, Delta OPTIMIZE
@@ -156,8 +159,10 @@ mini_clinical_data_pipeline/
 │   ├── test_silver.py              # @parametrize (csv/fhir_r4), dedup, Safe Harbor, HMAC tests
 │   └── test_watermark.py           # monkeypatch fault-injection checkpoint safety test
 ├── sql/unity_catalog_masking.sql   # Unity Catalog dynamic column mask + row filter SQL
-├── databricks.yml                  # Databricks Asset Bundle (DAB) config
-└── requirements.txt                # Pinned Python dependencies
+├── CHANGELOG.md                    # Release history & v0.1.0 -> v0.2.0 refactor rationale
+├── databricks.yml                  # Databricks Asset Bundle (DAB) config (dev/stage/prod targets)
+├── pyproject.toml                  # pytest configuration (pythonpath = ["."], testpaths = ["tests"])
+└── requirements.txt                # Pinned Python dependencies (PySpark 3.5 + Delta + NumPy < 2)
 ```
 
 ---
