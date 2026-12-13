@@ -59,9 +59,9 @@ def test_salted_hmac_changes_with_secret_salt(spark):
 
 def test_observations_quarantine_bad_hr_and_null_patient(spark):
     rows = [
-        ("hosp_x", "csv", "o1", "p1", "e1", "8867-4", "Heart rate", "72", 72.0, "/min", datetime(2026, 12, 1, 10, 0), None, "day1"),
-        ("hosp_x", "csv", "o2", "p1", "e1", "8867-4", "Heart rate", "999", 999.0, "/min", datetime(2026, 12, 1, 10, 5), None, "day1"),
-        ("hosp_x", "csv", "o3", None, "e1", "8867-4", "Heart rate", "70", 70.0, "/min", datetime(2026, 12, 1, 10, 6), None, "day1"),
+        ("hosp_x", "csv", "o1", "p1", "e1", "8867-4", "Heart rate", "72", 72.0, "/min", datetime(2026, 12, 1, 10, 0), datetime(2026, 12, 1, 10, 1), None, "day1"),
+        ("hosp_x", "csv", "o2", "p1", "e1", "8867-4", "Heart rate", "999", 999.0, "/min", datetime(2026, 12, 1, 10, 5), datetime(2026, 12, 1, 10, 6), None, "day1"),
+        ("hosp_x", "csv", "o3", None, "e1", "8867-4", "Heart rate", "70", 70.0, "/min", datetime(2026, 12, 1, 10, 6), datetime(2026, 12, 1, 10, 7), None, "day1"),
     ]
     df = spark.createDataFrame(rows, schema=CANONICAL_OBSERVATION_BRONZE_SCHEMA)
 

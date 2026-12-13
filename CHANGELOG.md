@@ -5,6 +5,15 @@ This project follows a **`feature/* → dev → stage → main`** Git promotion 
 
 ---
 
+## [0.2.1] - 2026-12-13 (`feature/observation-system-watermark` → `dev` → `stage` → `main`)
+
+### Fixed
+- **Switched `observations` incremental watermark from clinical `event_ts` to system `updated_at`** (`config/sources.yml`, `src/config.py`, `src/adapters/fhir_adapter.py`, `src/bronze_ingest.py`, `src/silver_transform.py`, `scripts/prepare_batches.py`).
+  - **Bug caught during local end-to-end execution:** Because Synthea orders observations by patient rather than chronologically, `day1` contained records dated up to `2020-04-28`. Watermarking on clinical `event_ts` caused `day2` to skip all historical observations from other patients dated earlier than `2020-04-28` (`silver_merged=0`).
+  - **Fix:** Added system arrival timestamp `updated_at` across both CSV and FHIR observation streams and switched `watermark_col` to `updated_at`—mirroring production EHR ingestion best practice (never watermark incremental loads on business `event_ts` alone when files contain out-of-order historical charts).
+
+---
+
 ## [0.2.0] - 2026-12-11 (`feature/generic-csv-adapter` → `dev` → `stage` → `main`)
 
 ### Changed

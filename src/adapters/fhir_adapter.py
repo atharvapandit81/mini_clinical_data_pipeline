@@ -104,6 +104,7 @@ def read_fhir_observations(
     path: str,
     source_id: str,
     batch_id: str,
+    batch_ts: str = "2026-12-01T10:00:00Z",
 ) -> DataFrame:
     entries = _explode_bundle_entries(spark, path).filter(F.col("res.resourceType") == "Observation")
 
@@ -125,6 +126,7 @@ def read_fhir_observations(
         _opt_col(entries, "res.valueCodeableConcept.text", "string"),
         _opt_col(entries, "res.valueString", "string"),
     )
+    last_updated = _opt_col(entries, "res.meta.lastUpdated", "string")
 
     return entries.select(
         F.lit(source_id).alias("source_id"),
@@ -138,6 +140,10 @@ def read_fhir_observations(
         val_num.alias("value_numeric"),
         _opt_col(entries, "res.valueQuantity.unit", "string").alias("units"),
         F.to_timestamp(_opt_col(entries, "res.effectiveDateTime", "string")).alias("event_ts"),
+        F.coalesce(
+            F.to_timestamp(last_updated),
+            F.to_timestamp(F.lit(batch_ts)),
+        ).alias("updated_at"),
         F.lit(None).cast("string").alias("_rescued_data"),
         F.lit(batch_id).alias("batch_id"),
     )

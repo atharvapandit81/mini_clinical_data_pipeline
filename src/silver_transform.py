@@ -98,7 +98,7 @@ def transform_observations_to_silver(df_bronze: DataFrame) -> tuple[DataFrame, D
 
     valid = df_bronze.filter(~quarantine_cond)
     dedup_win = Window.partitionBy("source_id", "observation_id").orderBy(
-        F.col("event_ts").desc_nulls_last(), F.col("batch_id").desc()
+        F.col("updated_at").desc_nulls_last(), F.col("event_ts").desc_nulls_last(), F.col("batch_id").desc()
     )
     silver = (
         valid.withColumn("_rn", F.row_number().over(dedup_win))
@@ -116,6 +116,7 @@ def transform_observations_to_silver(df_bronze: DataFrame) -> tuple[DataFrame, D
             "value_numeric",
             "units",
             "event_ts",
+            "updated_at",
             "batch_id",
         )
     )

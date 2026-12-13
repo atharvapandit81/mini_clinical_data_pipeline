@@ -108,6 +108,12 @@ def filter_with_lookback(
     return df.filter(F.col(watermark_col).isNull() | (F.col(watermark_col) >= F.lit(cutoff)))
 
 
+BATCH_DEFAULT_TS = {
+    "day1": "2026-12-01T10:00:00Z",
+    "day2": "2026-12-02T12:00:00Z",
+}
+
+
 def read_source_via_adapter(spark: SparkSession, src: SourceConfig, input_path: str, batch_id: str) -> DataFrame:
     if src.adapter == "csv":
         return read_csv_canonical(
@@ -123,7 +129,8 @@ def read_source_via_adapter(spark: SparkSession, src: SourceConfig, input_path: 
         )
     if src.adapter == "fhir_bundle":
         adapter_fn = FHIR_ADAPTER_REGISTRY[src.entity]
-        return adapter_fn(spark, input_path, source_id=src.source_id, batch_id=batch_id)
+        batch_ts = BATCH_DEFAULT_TS.get(batch_id, "2026-12-01T10:00:00Z")
+        return adapter_fn(spark, input_path, source_id=src.source_id, batch_id=batch_id, batch_ts=batch_ts)
     raise ValueError(f"Unsupported adapter: {src.adapter}")
 
 

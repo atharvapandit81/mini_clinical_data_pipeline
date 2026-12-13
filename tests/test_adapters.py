@@ -89,8 +89,8 @@ def test_csv_adapter_onboards_different_hospital_with_zero_python_changes(spark,
 def test_csv_adapter_handles_observations_entity_generically(spark, tmp_path: Path):
     csv_file = tmp_path / "obs.csv"
     csv_file.write_text(
-        "OBS_ID,PAT_ID,ENC_ID,LOINC,LABEL,READING,UNIT,OBS_TS\n"
-        "o1,p1,e1,8867-4,Heart rate,72,/min,2026-12-01T10:00:00Z\n",
+        "OBS_ID,PAT_ID,ENC_ID,LOINC,LABEL,READING,UNIT,OBS_TS,LOAD_TS\n"
+        "o1,p1,e1,8867-4,Heart rate,72,/min,2026-12-01T10:00:00Z,2026-12-01T10:05:00Z\n",
         encoding="utf-8",
     )
 
@@ -110,6 +110,7 @@ def test_csv_adapter_handles_observations_entity_generically(spark, tmp_path: Pa
             "value_numeric": "READING",
             "units": "UNIT",
             "event_ts": "OBS_TS",
+            "updated_at": "LOAD_TS",
         },
     )
     row = df.first()

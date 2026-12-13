@@ -49,7 +49,7 @@ sources:
     adapter: csv
     path_pattern: "data/landing/{batch}/csv/observations.csv"
     primary_key: observation_id
-    watermark_col: event_ts
+    watermark_col: updated_at
     lookback_minutes: 10
     column_map:
       observation_id: observation_id
@@ -61,6 +61,7 @@ sources:
       value_numeric: VALUE
       units: UNITS
       event_ts: DATE
+      updated_at: updated_at
     known_source_cols:
       - TYPE
     enabled: true
@@ -79,6 +80,6 @@ sources:
     adapter: fhir_bundle
     path_pattern: "data/landing/{batch}/fhir/*.json"
     primary_key: observation_id
-    watermark_col: event_ts
+    watermark_col: updated_at
     lookback_minutes: 10
     enabled: true

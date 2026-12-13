@@ -98,16 +98,29 @@ def prepare_observations(max_rows: int = 25000) -> None:
             r["observation_id"] = f"csv_obs_{idx:06d}"
             all_rows.append(r)
 
-    fields = base_fields + ["observation_id"]
+    fields = base_fields + ["observation_id", "updated_at"]
     split = int(len(all_rows) * 0.8)
-    day1_rows = all_rows[:split]
-    day2_rows = list(all_rows[split:])
+    day1_rows = []
+    for row in all_rows[:split]:
+        r = dict(row)
+        r["updated_at"] = "2026-12-01T10:00:00Z"
+        day1_rows.append(r)
 
-    # Inject duplicate + NULL patient_id + out-of-range Heart Rate (LOINC 8867-4 = 999 bpm)
-    day2_rows.append(dict(all_rows[0]))
+    day2_rows = []
+    for row in all_rows[split:]:
+        r = dict(row)
+        r["updated_at"] = "2026-12-02T12:00:00Z"
+        day2_rows.append(r)
+
+    # Inject duplicate + late-arriving row (inside 10-min lookback) + NULL patient_id + bad HR (999 bpm)
+    dup_obs = dict(all_rows[0])
+    dup_obs["updated_at"] = "2026-12-01T09:55:00Z"
+    day2_rows.append(dup_obs)
+
     null_obs = dict(all_rows[1])
     null_obs["PATIENT"] = ""
     null_obs["observation_id"] = "csv_obs_bad_null"
+    null_obs["updated_at"] = "2026-12-02T12:05:00Z"
     day2_rows.append(null_obs)
 
     bad_hr = dict(all_rows[2])
@@ -117,6 +130,7 @@ def prepare_observations(max_rows: int = 25000) -> None:
     bad_hr["VALUE"] = "999"
     bad_hr["UNITS"] = "/min"
     bad_hr["TYPE"] = "numeric"
+    bad_hr["updated_at"] = "2026-12-02T12:10:00Z"
     day2_rows.append(bad_hr)
 
     _write_csv(LANDING / "day1" / "csv" / "observations.csv", fields, day1_rows)

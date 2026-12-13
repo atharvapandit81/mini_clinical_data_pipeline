@@ -42,6 +42,7 @@ CANONICAL_OBSERVATION_BRONZE_SCHEMA = StructType([
     StructField("value_numeric", DoubleType(), True),
     StructField("units", StringType(), True),
     StructField("event_ts", TimestampType(), True),
+    StructField("updated_at", TimestampType(), True),
     StructField("_rescued_data", StringType(), True),
     StructField("batch_id", StringType(), False),
 ])
